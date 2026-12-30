@@ -634,13 +634,11 @@
       };
     }
 
-    function correctDistance(ground, total, factor, surface, kind, flapsUp, zeroWindOnly) {
+    function correctDistance(ground, total, factor, surface, kind, flapsUp) {
       const notes = [];
       let groundRoll = ground;
       let distance = total;
-      if (zeroWindOnly) {
-        notes.push("Tailwind is above 10 kt, so this is the zero-wind chart value. The notes do not publish a larger factor.");
-      } else if (factor != null && Math.abs(factor - 1) > 0.0005) {
+      if (factor != null && Math.abs(factor - 1) > 0.0005) {
         groundRoll *= factor;
         distance *= factor;
         if (factor < 1) {
@@ -649,14 +647,14 @@
           notes.push("Tailwind correction " + Math.round((factor - 1) * 1000) / 10 + "% more, from 10% per 2.5 kt.");
         }
       }
-      if (!zeroWindOnly && surface === "grass") {
+      if (surface === "grass") {
         const portion = kind === "takeoff" ? 0.15 : 0.4;
         const added = groundRoll * portion;
         groundRoll += added;
         distance += added;
         notes.push("Dry grass adds " + Math.round(portion * 100) + "% of the ground roll to both distances.");
       }
-      if (!zeroWindOnly && kind === "landing" && flapsUp) {
+      if (kind === "landing" && flapsUp) {
         groundRoll *= 1.45;
         distance *= 1.45;
         notes.push("Flaps up adds 45% to both distances. Approach at 73 KIAS.");
@@ -693,6 +691,7 @@
       const wind = resolveWind(input);
       result.wind = wind;
 
+      const tailwindReason = "Tailwind is above 10 kt. The chart notes do not cover it, so no distance is shown.";
       const takeoffOutside = chartPressureAlt > DIST_ALTS[DIST_ALTS.length - 1]
         || chartDistOat > DIST_TEMPS[DIST_TEMPS.length - 1];
       const weightOutside = input.weightLb == null || input.weightLb < WEIGHTS[0] || input.weightLb > WEIGHTS[WEIGHTS.length - 1];
@@ -705,6 +704,8 @@
         result.climb.reason = "Climb charts cover 3,000 to 3,600 lb.";
       } else if (takeoffOutside) {
         result.takeoff.reason = "Takeoff chart covers sea level to 8,000 ft pressure altitude and 0 to 40°C.";
+      } else if (wind.tailwindLimit) {
+        result.takeoff.reason = tailwindReason;
       } else {
         const ground = sampleWeight(input.weightLb, (weight) => sampleGrid(
           TAKEOFF[weight], DIST_ALTS, DIST_TEMPS, chartPressureAlt, chartDistOat, (cell) => cell[0]
@@ -714,7 +715,7 @@
         ).value);
         const liftoff = sampleWeight(input.weightLb, (weight) => TAKEOFF_SPEED[weight][0]);
         const over50 = sampleWeight(input.weightLb, (weight) => TAKEOFF_SPEED[weight][1]);
-        const corrected = correctDistance(ground.value, total.value, wind.factor, input.surface, "takeoff", false, wind.tailwindLimit);
+        const corrected = correctDistance(ground.value, total.value, wind.factor, input.surface, "takeoff", false);
         result.takeoff = {
           available: true,
           reason: null,
@@ -754,10 +755,12 @@
 
       if (takeoffOutside) {
         result.landing.reason = "Landing chart covers sea level to 8,000 ft pressure altitude and 0 to 40°C.";
+      } else if (wind.tailwindLimit) {
+        result.landing.reason = tailwindReason;
       } else {
         const ground = sampleGrid(LANDING, DIST_ALTS, DIST_TEMPS, chartPressureAlt, chartDistOat, (cell) => cell[0]);
         const total = sampleGrid(LANDING, DIST_ALTS, DIST_TEMPS, chartPressureAlt, chartDistOat, (cell) => cell[1]);
-        const corrected = correctDistance(ground.value, total.value, wind.factor, input.surface, "landing", input.flapsUp, wind.tailwindLimit);
+        const corrected = correctDistance(ground.value, total.value, wind.factor, input.surface, "landing", input.flapsUp);
         const notes = corrected.notes.slice();
         notes.unshift("Published at 3,600 lb" + (input.weightLb != null && input.weightLb !== 3600 ? ". Not adjusted for the entered weight." : "."));
         if (!input.flapsUp) notes.push("Flaps full, 64 KIAS at 50 ft.");
@@ -929,8 +932,17 @@
       expect("hw total", result.takeoff.total, 1420);
 
       result = performance(Object.assign({}, base, { windDir: 180, windSpeedKt: 12 }));
-      expect("tw limit ground", result.takeoff.ground, 825);
+      expect("tw limit takeoff", result.takeoff.available, false);
+      expect("tw limit ground", result.takeoff.ground, null);
+      expect("tw limit landing", result.landing.available, false);
+      expect("tw limit climb", result.climb.available, true);
       expect("tw limit flag", result.wind.tailwindLimit, true);
+
+      result = performance(Object.assign({}, base, { windDir: 180, windSpeedKt: 10 }));
+      expect("tw 10 ground", result.takeoff.ground, 1155);
+      expect("tw 10 total", result.takeoff.total, 2205);
+      expect("tw 10 ld ground", result.landing.ground, 975);
+      expect("tw 10 ld total", result.landing.total, 1875);
 
       result = performance(Object.assign({}, base, { weightLb: 3450 }));
       expect("wt ground", result.takeoff.ground, 750);
